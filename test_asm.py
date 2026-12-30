@@ -13,6 +13,7 @@ import tempfile
 HERE = os.path.dirname(os.path.abspath(__file__))
 X, A = '.text\n.globl f\nf:\n', '.text\n.globl f\nf:\n'
 MACH = '.section __TEXT,__text\n.globl _f\n_f:\n'
+WIN = '.text\n.def f; .scl 2; .type 32; .endef\n.globl f\nf:\n'                            # the calling convention of Windows
 CASES = [                                                                                  # what it is, text, rules
     ('fine', X + ' pushq %rbx\n subq $16, %rsp\n movq %rdi, 8(%rsp)\n addq $16, %rsp\n popq %rbx\n ret\n', []),
     ('8 bytes left', X + ' pushq %rbx\n subq $16, %rsp\n addq $8, %rsp\n popq %rbx\n ret\n', ['balance']),
@@ -59,6 +60,9 @@ CASES = [                                                                       
     ('macOS does not', MACH + ' mov x16, #4\n svc #0x80\n mov x0, #0\n ret\n', ['kernel:write', 'ignored']),
     ('macOS result lost', MACH + ' stp x29, x30, [sp, #-16]!\n bl _fclose\n mov w0, #0\n ldp x29, x30, [sp], #16\n ret\n', ['ignored']),
     ('a message with %e', MACH + ' stp x29, x30, [sp, #-16]!\n bl _fclose\n mov w0, #0\nLBB0_4: ; %execfn.exit\n ldp x29, x30, [sp], #16\n ret\n .section __TEXT,__cstring\nl_.str: .asciz "failed: %e %r"\n', ['ignored']),
+    ('the red zone', X + ' movq %rdi, -8(%rsp)\n ret\n', []),
+    ('Windows has no red zone', WIN + ' movq %rcx, -8(%rsp)\n ret\n', ['below']),
+    ('Windows: the home of the arguments', WIN + ' movq %rcx, 8(%rsp)\n subq $40, %rsp\n addq $40, %rsp\n ret\n', []),
     ('needs cpp', '#ifdef X\n' + X + ' ret\n#endif\n', ['problem'])]
 
 
@@ -101,7 +105,8 @@ with tempfile.TemporaryDirectory() as d:
               ('heap', 'void f(unsigned long n) { if (n > 4096) return; use(malloc(n * 16)); }', 1), ('32 bits wrap', 'void f(unsigned n) { if (n * 4u > 4096u) return; use(malloc(4ul * n)); }', 0),
               ('calloc', 'void f(unsigned long a, unsigned long b) { if (a > 64 || b > 64) return; use(calloc(a, b)); }', 1), ('kept in a loop', 'void f(int n) { while (n--) use(malloc(16)); }', 0),
               ('given back', 'void f(int n) { while (n--) { void *p = malloc(16); use(p); free(p); } }', 1), ('deep', 'int g(int n) { return n ? g(n - 1) * n + 1 : 1; } void f(int n) { use(malloc(g(n) & 15)); }', None)]
-    cc = [['gcc'], ['clang'], ['clang', '--target=aarch64-linux-gnu'], ['clang', '--target=arm64-apple-macos13'], ['aarch64-linux-gnu-gcc']]
+    cc = [['gcc'], ['clang'], ['clang', '--target=aarch64-linux-gnu'], ['clang', '--target=arm64-apple-macos13'], ['aarch64-linux-gnu-gcc'],
+          ['x86_64-w64-mingw32-gcc'], ['clang', '--target=x86_64-w64-mingw32'], ['clang', '--target=x86_64-pc-windows-msvc']]      # Windows: rcx rdx r8 r9, and ___chkstk_ms before the alloca
     if platform.system() == 'Darwin':
         cc = [['cc', '-arch', 'arm64'], ['cc', '-arch', 'x86_64']]
     if shutil.which('z3'):
@@ -110,8 +115,11 @@ with tempfile.TemporaryDirectory() as d:
             if not shutil.which(c[0]):
                 continue
             for what, text, want in PROOFS:
+                text = 'void *malloc(unsigned long), *calloc(unsigned long, unsigned long); void free(void *), use(void *);\n' + text
+                if 'mingw' in c[-1] or 'windows' in c[-1]:                                    # where a long has 32 bits
+                    text = text.replace('unsigned long', 'unsigned long long').replace('4ul', '4ull')
                 with open(os.path.join(d, 'z.c'), 'w') as f:
-                    f.write('void *malloc(unsigned long), *calloc(unsigned long, unsigned long); void free(void *), use(void *);\n' + text)
+                    f.write(text)
                 subprocess.run([*c, '-O2', '-w', '-S', 'z.c', '-o', 'z.s'], cwd=d, check=True)
                 r = subprocess.run([exe, '--prove', 'z.s'], cwd=d, capture_output=True, text=True)
                 n, m = map(int, re.search(r'(\d+) of (\d+) uses of memory proved bounded', r.stdout).groups())

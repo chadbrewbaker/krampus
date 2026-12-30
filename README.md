@@ -284,6 +284,7 @@ With `unsigned n`, it is proved.
 - "Not proved" doesn't mean wrong. Each function is looked at by itself: a limit that only the caller knows isn't seen.
 - Compile with `-O2`. At `-O0` everything goes through memory, and almost nothing can be proved.
 - It is about how much memory is taken, not about what is read or written there.
+- Assembly for Windows on x86-64 (gcc of mingw-w64, clang) is read with its calling convention: sizes in `rcx`, `rdx`, `r8` and `r9`, `rsi` and `rdi` kept by a call, `___chkstk_ms` before a large frame or an `alloca`, and no red zone. It is known by `.seh_proc` or `.scl` in the text.
 - We tried it on 2,460 random C functions, each from six or eight compiler settings, and ran the functions as well. Of 16,200 answers, 8,594 were "proved", and none of those was wrong.
 - For plain frames over 64 KB there is a warning without `--prove`.
 - The plugin has the same as `KRAMPUS=prove`, with the limits in `KRAMPUS_STACK` and `KRAMPUS_HEAP`. `KRAMPUS_SOLVER` sets another solver command.
